@@ -51,6 +51,10 @@ def make_widget(cfg, w=420, h=400):
     wd.hwnd = user32.CreateWindowExW(
         0x00000080, 'STATIC', '', 0x80000000, 0, 0, w, h,
         None, None, hinst, None)
+    # ⚠️ 必须先 layout()：_draw_rows 依赖 layout() 算出的 head_h/body_bottom 等。
+    #    旧测试直接调 _paint_layered，_draw_rows 抛 AttributeError 被
+    #    _paint_layered 的 try/except 吞掉 → 蒙版全 0 → 4 项假失败。
+    wd.layout()
     return wd
 
 
