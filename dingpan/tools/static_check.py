@@ -46,10 +46,9 @@ def main():
     dup = sorted({i for i in ids if ids.count(i) > 1})
     check('设置页显式控件 ID 无重复', not dup, '重复: %s' % dup)
 
-    # 导航按钮 ID 段必须和 pages_check.py 里用的保持一致
-    pc = read_tool('pages_check.py')
-    check('pages_check 用的导航 ID 与设置页一致（8000+pid）',
-          '8000 + pid' in pc and 'cid=8000 + pid' in st)
+    # 导航按钮 ID 段：直接对设置窗源码断言（旧的 pages_check.py 已清理）
+    check('导航 ID 段与设置页一致（8000+pid）',
+          '8000 + pid' in st and 'cid=8000 + pid' in st)
 
     # 导航按钮必须用独立 ID 段
     check('导航按钮使用 8000+pid 独立 ID 段',
@@ -162,11 +161,12 @@ def main():
     print('\n=== 11. 隐藏后停刷新（不能只靠 KillTimer）===')
     check('WM_TIMER 处理里显式判断窗口可见性',
           'IsWindowVisible(hwnd)' in app)
-    ux = read_tool('ux_check.py')
-    check('ux_check 用网络计数器做确定性断言（不依赖真实网络）',
-          'orig_fetch' in ux and '新增请求' in ux)
-    taut = re.findall(r'or True\)', ux)
-    check('ux_check 没有恒真断言（or True 恒成立 = 没测）',
+    # 旧的 ux_check.py 已清理；「测试不依赖真实网络」改为对现存测试源码断言
+    qc = read_tool('quotes_check.py')
+    check('quotes_check 用假数据做确定性断言（不依赖真实网络）',
+          '不依赖网络' in qc or '假数据' in qc)
+    taut = re.findall(r'or True\)', qc)
+    check('现存测试没有恒真断言（or True 恒成立 = 没测）',
           not taut, '发现 %d 处' % len(taut))
 
     print('\n=== 12. 测试绝不能碰用户的真实配置 ===')

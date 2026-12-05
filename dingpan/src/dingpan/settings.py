@@ -265,7 +265,13 @@ class SettingsWindow:
         # 不用 owner-draw（LBS_OWNERDRAWFIXED）：实测在本机 WM_DRAWITEM 一次都不触发
         # （样式位正确、父窗口可见也一样），列表会画成空白。
         # → 改成**子类化后拦截 WM_PAINT 自己画**（三列：复选框 / 文字 / 拖拽手柄）。
-        style = (0x0001 | 0x0100 | w32.WS_CHILD | w32.WS_VISIBLE)
+        # ⚠️ 必须带 WS_VSCROLL！历史 Bug：这里只给了 LBS_NOTIFY|LBS_NOINTEGRALHEIGHT，
+        #    没有滚动条 → 自选股/字段一多，超出客户区的行**根本无法滚到**（用户反馈
+        #    「加了很多自选股，后台自选框里显示不全」）。清单框的 LISTBOX_STYLE 本来就
+        #    带 WS_VSCROLL，这里两个自绘列表漏了。
+        #    LBS_NOINTEGRALHEIGHT 让高度不必是行高整数倍（否则控件会自动改高度）。
+        style = (w32.LBS_NOTIFY | w32.LBS_NOINTEGRALHEIGHT | w32.WS_BORDER |
+                 w32.WS_VSCROLL | w32.WS_TABSTOP | w32.WS_CHILD | w32.WS_VISIBLE)
         self._auto_cid += 1
         cid = self._auto_cid
         h = user32.CreateWindowExW(0, 'LISTBOX', '', style,
@@ -606,8 +612,10 @@ class SettingsWindow:
 
         # ---- 内部间距（行高 / 列宽 / 列间距 / 横竖留白，可自适应或手动）----
         self._label(p, '内部间距', xr, yr)
+        # ⚠️ cid 必须是 9116（不能是 9110 —— 9110 是基础设置页「测试接口」按钮，
+        #    撞号后点这个复选框会触发数据源网络测试）。
         self.cb_pad_auto = self._ctl(hinst, 'BUTTON', '间距随字号自适应',
-                                     w32.BS_AUTOCHECKBOX, xr, yr + 22, RW, 24, p, 9110)
+                                     w32.BS_AUTOCHECKBOX, xr, yr + 22, RW, 24, p, 9116)
         yr += 52
         # 手动模式下可分别设置（自适应开启时自动禁用并显示预测值）
         # 第一行：行高 / 列宽
@@ -1089,6 +1097,7 @@ class SettingsWindow:
         hdc = user32.GetDC(hwnd)
         if not hdc:
             return
+        old_font = None
         try:
             rect = wintypes.RECT()
             user32.GetClientRect(hwnd, ctypes.byref(rect))
@@ -1104,9 +1113,10 @@ class SettingsWindow:
             top = user32.SendMessageW(hwnd, 0x018E, 0, 0)    # LB_GETTOPINDEX
             cur = self._cl_sel(_STOCKLIST_ROLE.get(int(hwnd), 'stocks'))
             rh = self.ROW_H
-            # 字体
+            # 字体：必须保存旧句柄并在 finally 恢复，否则每次 WM_PAINT 都把
+            # 自绘字体选进 DC 不取出 → GDI 对象泄漏（长时间运行句柄暴涨）。
             if self._font:
-                gdi32.SelectObject(hdc, self._font)
+                old_font = gdi32.SelectObject(hdc, self._font)
             gdi32.SetBkMode(hdc, self.TRANSPARENT)
             for i in range(top, count):
                 y = (i - top) * rh
@@ -1143,6 +1153,8 @@ class SettingsWindow:
                 self._draw_drag_handle(hdc, w - 14, y + (rh - 12) // 2,
                                        self._sys_color(self.COLOR_GRAYTEXT))
         finally:
+            if old_font:
+                gdi32.SelectObject(hdc, old_font)
             user32.ReleaseDC(hwnd, hdc)
             # 标记为已更新，避免系统重复投递 WM_PAINT
             user32.ValidateRect(hwnd, None)
@@ -1201,6 +1213,27 @@ class SettingsWindow:
                 y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
                 if abs(y - drag['from_y']) > 4:
                     drag['moved'] = True
+                # ⚠️ 拖到列表上下边缘时自动滚动：自选股一多（>16 行），
+                #    不自动滚动就只能拖到「当前可见的那几行」，无法把一只股票
+                #    从第 1 行拖到第 30 行（用户反馈「拖不动 / 拖不到底」）。
+                rc = wintypes.RECT()
+                user32.GetClientRect(hwnd, ctypes.byref(rc))
+                edge = 18          # 距边缘 18px 内触发
+                step = 0
+                if y < edge and y >= 0:
+                    step = -1
+                elif y > rc.bottom - edge and y <= rc.bottom:
+                    step = 1
+                if step:
+                    now = time.monotonic()
+                    if now - drag.get('last_scroll', 0) >= 0.06:   # 每 60ms 滚一行
+                        top = user32.SendMessageW(hwnd, 0x018E, 0, 0)  # LB_GETTOPINDEX
+                        new_top = max(0, int(top) + step)
+                        if new_top != top:
+                            user32.SendMessageW(hwnd, 0x0197, new_top, 0)  # LB_SETTOPINDEX
+                        drag['last_scroll'] = now
+                        # 边缘滚动时同步更新落点（用裁剪后的 y）
+                        y = max(0, min(rc.bottom - 1, y))
                 to = self._checklist_index_at(hwnd, y)
                 if to != drag['to'] and 0 <= to < len(self._checklist_rows(role)):
                     drag['to'] = to
@@ -1307,6 +1340,12 @@ class SettingsWindow:
         # 记住当前位置：重填（LB_RESETCONTENT）会把选中清掉
         keep = (self._cl_sel('stocks') if keep_sel is None else keep_sel)
         top = user32.SendMessageW(self.lb_stocks, 0x018E, 0, 0)  # LB_GETTOPINDEX
+        # ⚠️ 重填后行数可能变少（删自选/切分组），旧的 top 会越界 → 列表空白。
+        #    按「客户区高度 / 行高」算出最大可见起始行，夹住再写回。
+        rc = wintypes.RECT()
+        user32.GetClientRect(self.lb_stocks, ctypes.byref(rc))
+        visible = max(1, rc.bottom // self.ROW_H)
+        top = min(max(0, int(top)), max(0, len(stocks) - visible))
         # 项文本 = 「[√] 代码 名称」，前缀表示显示/隐藏状态
         # （方框与拖拽手柄由自绘画，见 _draw_checklist）
         self._fill_list(self.lb_stocks, [self._stocklist_label(s) for s in stocks])
